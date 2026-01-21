@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useRef } from 'react';
+import React, { useEffect, useState, useRef, useMemo } from 'react';
 import { Line } from 'react-chartjs-2';
 import {
   Chart as ChartJS,
@@ -11,10 +11,11 @@ import {
   Legend
 } from 'chart.js';
 import { applyNotchFilter, applyBandpassFilter } from '../utils/SignalProcessing';
+import { applyMontage } from '../utils/Montages';
 
 ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, Title, Tooltip, Legend);
 
-// --- ASYNC PARSER (Aynı Kalıyor) ---
+// --- ASYNC PARSER (Değişmedi) ---
 class AsyncEdfParser {
   constructor(url) {
     this.url = url;
@@ -127,16 +128,33 @@ const EdfViewer = ({ fileId, onBack }) => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const parserRef = useRef(null);
-  const [signalsHeader, setSignalsHeader] = useState([]);
+  
+  // State
+  const [rawSignalsHeader, setRawSignalsHeader] = useState([]);
+  const [rawVisibleData, setRawVisibleData] = useState([]); // Ham Veri
   
   const [windowStart, setWindowStart] = useState(0); 
   const WINDOW_SIZE = 10; 
-  const [visibleData, setVisibleData] = useState([]); 
   const [isFetchingData, setIsFetchingData] = useState(false);
   
-  // AYARLAR
-  const [filter50Hz, setFilter50Hz] = useState(true); // 50Hz Notch
-  const [amplitudeScale, setAmplitudeScale] = useState(1); // Hassasiyet Çarpanı (Zoom Y)
+  // Ayarlar
+  const [filter50Hz, setFilter50Hz] = useState(true);
+  const [amplitudeScale, setAmplitudeScale] = useState(1); 
+  const [montageMode, setMontageMode] = useState('raw');
+
+  // --- MONTAJ HESAPLAMA (GÜVENLİ HALE GETİRİLDİ) ---
+  const { processedSignals, processedData } = useMemo(() => {
+    // Veri yoksa veya boşsa, boş obje dön (HATA BURADAYDI)
+    if (!rawSignalsHeader.length || !rawVisibleData.length) {
+        return { processedSignals: [], processedData: [] };
+    }
+    
+    const result = applyMontage(rawSignalsHeader, rawVisibleData, montageMode);
+    return { 
+        processedSignals: result.signals, 
+        processedData: result.data 
+    };
+  }, [rawSignalsHeader, rawVisibleData, montageMode]);
 
   useEffect(() => {
     const initParser = async () => {
@@ -147,7 +165,7 @@ const EdfViewer = ({ fileId, onBack }) => {
         await parser.init();
         
         parserRef.current = parser;
-        setSignalsHeader(parser.signals);
+        setRawSignalsHeader(parser.signals);
         setLoading(false);
         loadDataSlice(parser, 0);
       } catch (err) {
@@ -163,7 +181,7 @@ const EdfViewer = ({ fileId, onBack }) => {
       setIsFetchingData(true);
       try {
           const data = await parser.getDataSlice(start, WINDOW_SIZE);
-          setVisibleData(data);
+          setRawVisibleData(data);
       } catch (err) {
           console.error(err);
       } finally {
@@ -178,63 +196,83 @@ const EdfViewer = ({ fileId, onBack }) => {
   };
 
   const getChartData = (signalIndex) => {
-    if (!visibleData[signalIndex]) return null;
-    const signal = signalsHeader[signalIndex];
-    let data = visibleData[signalIndex];
+    // İşlenmiş veri yoksa (henüz yükleniyorsa) null dön
+    if (!processedData || !processedData[signalIndex]) return null;
+
+    const signal = processedSignals[signalIndex];
+    let data = processedData[signalIndex];
     
     if (!data || data.length === 0) return null;
 
     // 1. FİLTRELEME
     if (filter50Hz) {
-        data = applyNotchFilter(data, signal.rate, 50); // 50Hz Temizle
-        data = applyBandpassFilter(data); // Yumuşat
+        data = applyNotchFilter(data, signal.rate, 50);
+        data = applyBandpassFilter(data);
     }
 
-    // 2. AMPLITUDE SCALING (HASSASİYET AYARI)
-    // Veriyi çarpan ile büyüterek "Zoom" etkisi yapıyoruz
-    // Ancak orijinal veriyi bozmamak için map içinde yapıyoruz
+    // 2. AMPLITUDE SCALING
     const scaledData = data.map(v => v * amplitudeScale);
 
-    const labels = data.map((_, i) => (windowStart + (i / signal.rate)).toFixed(2)); 
+    const labels = data.map((_, i) => (windowStart + (i / (signal.rate || 256))).toFixed(2)); 
 
     return {
       labels,
       datasets: [{
-          label: `${signal.label} (${signal.unit})`,
+          label: `${signal.label} (${signal.unit || 'uV'})`,
           data: scaledData,
           borderColor: '#2563eb', 
           borderWidth: 1.2,
           pointRadius: 0,
-          tension: 0.2, // Biraz daha yumuşak
+          tension: 0.1, 
           fill: false,
       }],
     };
   };
 
-  const chartOptions = {
+const chartOptions = {
     responsive: true,
     maintainAspectRatio: false,
     animation: false,
     layout: { padding: { left: 0, right: 10, top: 10, bottom: 0 } },
     plugins: { legend: { display: false }, tooltip: { enabled: false } },
     scales: {
-        x: { display: true, ticks: { maxTicksLimit: 10, color: '#d1d5db' }, grid: { display: false } }, 
+        x: { 
+            display: true, 
+            // DİKEY ÇİZGİLER (ZAMAN): Her saniyede bir çizgi
+            grid: { 
+                display: true, 
+                color: '#e5e7eb', // Hafif gri
+                drawBorder: false,
+            },
+            ticks: { 
+                maxTicksLimit: 11, // 0'dan 10'a kadar ~11 çizgi
+                color: '#9ca3af',
+                callback: function(val, index) {
+                    // Sadece tam saniyeleri göster (0.0, 1.0, 2.0...)
+                    // Bu kısım Chart.js'in veri yoğunluğuna göre otomatik ayarlanır
+                    return this.getLabelForValue(val).endsWith('.0') 
+                        ? this.getLabelForValue(val).split('.')[0] + 's' 
+                        : '';
+                }
+            } 
+        }, 
         y: { 
             display: true, 
-            grid: { color: '#f3f4f6' },
-            ticks: { font: { size: 9 }, color: '#6b7280', maxTicksLimit: 5 },
-            // Y eksenini sabitlemek yerine dinamik bırakıyoruz ki Zoom çalışsın
+            // YATAY ÇİZGİLER (VOLTAJ): Genliği ölçmek için
+            grid: { 
+                display: true, 
+                color: '#f3f4f6', 
+                borderDash: [5, 5] // Kesikli çizgi olsun, sinyalle karışmasın
+            },
+            ticks: { 
+                font: { size: 9 }, 
+                color: '#6b7280', 
+                maxTicksLimit: 5 
+            }
         }
     },
     elements: { point: { radius: 0 } }
   };
-
-  if (loading) return (
-    <div className="h-full flex flex-col items-center justify-center space-y-4">
-       <div className="w-10 h-10 border-4 border-gray-200 border-t-blue-600 rounded-full animate-spin"></div>
-       <p className="text-gray-400 text-sm font-medium">Analiz hazırlanıyor...</p>
-    </div>
-  );
 
   if (error) return <div className="p-10 text-center text-red-500 font-medium">{error}</div>;
 
@@ -250,7 +288,8 @@ const EdfViewer = ({ fileId, onBack }) => {
             <div>
                 <h2 className="font-bold text-gray-900 text-lg">Sinyal Analizi</h2>
                 <div className="flex items-center gap-2 text-xs text-gray-500">
-                   <span className="font-mono">{parserRef.current?.header.numSignals} Kanal</span>
+                   {/* Eğer processedSignals henüz yoksa 0 göster */}
+                   <span className="font-mono">{processedSignals ? processedSignals.length : 0} Kanal</span>
                    <span>•</span>
                    <span>10s Pencere</span>
                 </div>
@@ -260,18 +299,22 @@ const EdfViewer = ({ fileId, onBack }) => {
         {/* KONTROL PANELİ */}
         <div className="flex items-center gap-4">
             
-            {/* HASSASİYET (ZOOM) AYARI */}
+            {/* MONTAJ SEÇİMİ */}
+            <select 
+                value={montageMode}
+                onChange={(e) => setMontageMode(e.target.value)}
+                className="bg-gray-50 border border-gray-200 text-gray-700 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block p-2 outline-none font-medium"
+            >
+                <option value="raw">Ham Veri (Raw)</option>
+                <option value="bipolar">Bipolar Montaj (Double Banana)</option>
+            </select>
+
+            {/* HASSASİYET */}
             <div className="flex items-center gap-2 bg-white px-2 py-1 rounded-lg border border-gray-200 shadow-sm">
                 <span className="text-xs font-bold text-gray-500 uppercase px-1">Genlik:</span>
-                <button 
-                    onClick={() => setAmplitudeScale(prev => Math.max(0.1, prev - 0.5))}
-                    className="w-6 h-6 flex items-center justify-center bg-gray-100 hover:bg-gray-200 rounded text-gray-700 font-bold"
-                >-</button>
+                <button onClick={() => setAmplitudeScale(prev => Math.max(0.1, prev - 0.5))} className="w-6 h-6 flex items-center justify-center bg-gray-100 hover:bg-gray-200 rounded text-gray-700 font-bold">-</button>
                 <span className="text-sm font-mono w-8 text-center">{amplitudeScale}x</span>
-                <button 
-                    onClick={() => setAmplitudeScale(prev => prev + 0.5)}
-                    className="w-6 h-6 flex items-center justify-center bg-gray-100 hover:bg-gray-200 rounded text-gray-700 font-bold"
-                >+</button>
+                <button onClick={() => setAmplitudeScale(prev => prev + 0.5)} className="w-6 h-6 flex items-center justify-center bg-gray-100 hover:bg-gray-200 rounded text-gray-700 font-bold">+</button>
             </div>
 
             {/* FİLTRE */}
@@ -315,26 +358,27 @@ const EdfViewer = ({ fileId, onBack }) => {
       </div>
 
       <div className="flex-1 overflow-y-auto p-6 space-y-4 scrollbar-hide">
-        {signalsHeader.map((signal, index) => (
+        {/* processedSignals boşsa hiçbir şey gösterme, hata verme */}
+        {processedSignals && processedSignals.map((signal, index) => (
             <div key={index} className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden hover:border-blue-200 transition-colors">
                 <div className="flex justify-between items-center px-4 py-2 border-b border-gray-50 bg-gray-50/50">
                     <div className="flex items-center gap-2">
                         <span className="text-xs font-bold text-gray-400 w-6">{index + 1}</span>
                         <h3 className="font-semibold text-gray-800 text-xs uppercase tracking-wide">
-                            {signal.label} <span className="text-gray-400 font-normal lowercase ml-1">({signal.unit})</span>
+                            {signal.label} <span className="text-gray-400 font-normal lowercase ml-1">({signal.unit || 'uV'})</span>
                         </h3>
                     </div>
                     <div className="text-[10px] font-mono text-gray-400">
-                        {signal.rate.toFixed(0)} Hz
+                        {signal.rate ? signal.rate.toFixed(0) : 256} Hz
                     </div>
                 </div>
                 
                 <div className="h-[150px] w-full p-2 relative">
-                    {visibleData[index] && visibleData[index].length > 0 ? (
+                    {processedData[index] && processedData[index].length > 0 ? (
                         <Line data={getChartData(index)} options={chartOptions} />
                     ) : (
                         <div className="absolute inset-0 flex items-center justify-center text-gray-300 text-xs">
-                             Veri hazırlanıyor...
+                             Yükleniyor...
                         </div>
                     )}
                 </div>
