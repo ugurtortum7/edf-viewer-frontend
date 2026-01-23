@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect } from 'react'
-import axios from 'axios'; // FETCH YERİNE AXIOS KULLANIYORUZ
+import axios from 'axios';
 import EdfViewer from './components/EdfViewer';
 
 function App() {
@@ -9,7 +9,7 @@ function App() {
   
   // YÜKLEME DURUMLARI
   const [isUploading, setIsUploading] = useState(false);
-  const [uploadProgress, setUploadProgress] = useState(0); // 0 ile 100 arası
+  const [uploadProgress, setUploadProgress] = useState(0);
   
   const fileInputRef = useRef(null);
 
@@ -31,6 +31,26 @@ function App() {
     }
   };
 
+  // --- YENİ EKLENEN SİLME FONKSİYONU ---
+  const handleDelete = async (e, id) => {
+    e.stopPropagation(); // Satıra tıklamayı engelle (Viewer açılmasın)
+    
+    if (!window.confirm("Bu dosyayı kalıcı olarak silmek istediğinize emin misiniz?")) {
+        return;
+    }
+
+    try {
+        await axios.delete(`http://127.0.0.1:8000/api/files/${id}`);
+        // Listeden çıkar
+        setFiles(files.filter(file => file.id !== id));
+        alert("Dosya silindi.");
+    } catch (error) {
+        console.error("Silme hatası:", error);
+        alert("Dosya silinemedi.");
+    }
+  };
+  // -------------------------------------
+
   const handleFileChange = async (event) => {
     const file = event.target.files[0];
     if (!file) return;
@@ -42,13 +62,12 @@ function App() {
     }
 
     setIsUploading(true);
-    setUploadProgress(0); // Sıfırla
+    setUploadProgress(0);
 
     const formData = new FormData();
     formData.append('file', file);
 
     try {
-      // AXIOS İLE YÜKLEME (Progress Event'i yakalamak için)
       const response = await axios.post('http://127.0.0.1:8000/api/upload', formData, {
         headers: { 
             'Content-Type': 'multipart/form-data',
@@ -61,7 +80,6 @@ function App() {
       });
       
       if (response.status === 200 || response.status === 201) {
-        // Küçük bir gecikme ekleyelim ki kullanıcı %100'ü görsün
         setTimeout(() => {
             alert("Dosya başarıyla yüklendi!");
             setActiveTab('files');
@@ -93,7 +111,7 @@ function App() {
       <aside className="w-64 bg-white border-r border-gray-200 flex flex-col p-5 shrink-0 z-30">
         <div className="mb-10 pl-2">
           <h1 className="text-2xl font-bold tracking-tight text-gray-900">EDF Viewer</h1>
-          <p className="text-xs text-gray-500 mt-1 font-medium">v1.3.0 Pro</p>
+          <p className="text-xs text-gray-500 mt-1 font-medium">v1.4.0 (Tez Sürümü)</p>
         </div>
         
         <nav className="space-y-3">
@@ -144,7 +162,7 @@ function App() {
              </div>
           )}
 
-          {/* DURUM 2: Dosya Listesi */}
+          {/* DURUM 2: Dosya Listesi (GÜNCELLENDİ) */}
           {activeTab === 'files' && !selectedFileId && (
              <div className="w-full max-w-5xl mx-auto mt-10">
                 <div className="bg-white/80 backdrop-blur-xl rounded-3xl shadow-sm border border-white p-8">
@@ -168,16 +186,25 @@ function App() {
                            <tr><td colSpan="4" className="px-6 py-10 text-center text-gray-400">Dosya bulunamadı.</td></tr>
                         ) : (
                           files.map((file) => (
-                            <tr key={file.id} className="hover:bg-blue-50/50 transition-colors group">
+                            <tr key={file.id} className="hover:bg-blue-50/50 transition-colors group cursor-pointer" onClick={() => { setSelectedFileId(file.id); setActiveTab('viewer'); }}>
                               <td className="px-6 py-4 font-medium text-gray-900">{file.original_name}</td>
                               <td className="px-6 py-4 text-gray-500">{formatBytes(file.size)}</td>
                               <td className="px-6 py-4 text-gray-500">{new Date(file.created_at).toLocaleDateString('tr-TR')}</td>
-                              <td className="px-6 py-4 text-right">
+                              <td className="px-6 py-4 text-right flex justify-end gap-2">
                                 <button 
-                                  onClick={() => { setSelectedFileId(file.id); setActiveTab('viewer'); }}
                                   className="text-white bg-black hover:bg-gray-800 px-4 py-2 rounded-lg text-xs font-medium transition-transform active:scale-95 shadow-md"
                                 >
                                   Analiz Et
+                                </button>
+                                {/* SİLME BUTONU */}
+                                <button 
+                                  onClick={(e) => handleDelete(e, file.id)}
+                                  className="text-red-600 bg-red-50 hover:bg-red-100 px-3 py-2 rounded-lg text-xs font-medium transition-colors border border-red-100"
+                                  title="Dosyayı Sil"
+                                >
+                                  <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-4 h-4">
+                                    <path strokeLinecap="round" strokeLinejoin="round" d="m14.74 9-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 0 1-2.244 2.077H8.084a2.25 2.25 0 0 1-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 0 0-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 0 1 3.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 0 0-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 0 0-7.5 0" />
+                                  </svg>
                                 </button>
                               </td>
                             </tr>
@@ -190,7 +217,7 @@ function App() {
              </div>
           )}
 
-          {/* DURUM 3: Upload Ekranı (PROGRESS BAR EKLENDİ) */}
+          {/* DURUM 3: Upload Ekranı (AYNI) */}
           {activeTab === 'upload' && (
             <div className="h-full flex items-center justify-center">
               <div className="bg-white/80 backdrop-blur-xl p-12 rounded-[2rem] shadow-xl border border-white text-center max-w-lg w-full transition-all">
@@ -203,7 +230,6 @@ function App() {
                 <p className="text-gray-500 mb-8">Analiz için .edf dosyanı seç (Max 2GB).</p>
                 <input type="file" ref={fileInputRef} onChange={handleFileChange} className="hidden" accept=".edf" />
                 
-                {/* PROGRESS BAR ALANI */}
                 {isUploading ? (
                     <div className="w-full">
                         <div className="flex justify-between text-xs font-semibold text-gray-500 mb-2">

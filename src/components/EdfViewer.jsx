@@ -15,7 +15,6 @@ import { applyMontage } from '../utils/Montages';
 
 ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, Title, Tooltip, Legend);
 
-// --- ASYNC PARSER (Değişmedi) ---
 class AsyncEdfParser {
   constructor(url) {
     this.url = url;
@@ -144,7 +143,6 @@ const EdfViewer = ({ fileId, onBack }) => {
 
   // --- MONTAJ HESAPLAMA (GÜVENLİ HALE GETİRİLDİ) ---
   const { processedSignals, processedData } = useMemo(() => {
-    // Veri yoksa veya boşsa, boş obje dön (HATA BURADAYDI)
     if (!rawSignalsHeader.length || !rawVisibleData.length) {
         return { processedSignals: [], processedData: [] };
     }
