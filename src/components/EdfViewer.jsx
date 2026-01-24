@@ -15,7 +15,22 @@ import { applyMontage } from '../utils/Montages';
 
 ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, Title, Tooltip, Legend);
 
-// --- ASYNC PARSER (Aynı Kalıyor) ---
+// --- PERFORMANS İÇİN YARDIMCI FONKSİYON: DOWNSAMPLING ---
+// 15.000 noktayı 2.000 noktaya düşürür. Asıl hızı bu sağlar.
+const downsampleData = (data, targetCount = 2000) => {
+    if (!data || data.length <= targetCount) return data;
+    
+    const step = Math.ceil(data.length / targetCount);
+    const sampled = [];
+    
+    for (let i = 0; i < data.length; i += step) {
+        sampled.push(data[i]);
+    }
+    return sampled;
+};
+// ---------------------------------------------------------
+
+// --- ASYNC PARSER (Aynı) ---
 class AsyncEdfParser {
   constructor(url) {
     this.url = url;
@@ -129,25 +144,20 @@ const EdfViewer = ({ fileId, onBack }) => {
   const [error, setError] = useState(null);
   const parserRef = useRef(null);
   
-  // State
   const [rawSignalsHeader, setRawSignalsHeader] = useState([]);
   const [rawVisibleData, setRawVisibleData] = useState([]);
   
   const [windowStart, setWindowStart] = useState(0); 
-  const [windowSize, setWindowSize] = useState(30); // HOCA İSTEĞİ: Varsayılan 30s
+  const [windowSize, setWindowSize] = useState(30); 
   const [isFetchingData, setIsFetchingData] = useState(false);
   
-  // Ayarlar
   const [filter50Hz, setFilter50Hz] = useState(true);
   const [amplitudeScale, setAmplitudeScale] = useState(1); 
   const [montageMode, setMontageMode] = useState('raw');
   
-  // HOCA İSTEĞİ: Kanal Görünürlüğü Filtresi (Varsayılan hepsi açık)
-  // Burada 'true' olan indexler görünür, false olanlar gizli
   const [channelVisibility, setChannelVisibility] = useState({});
-  const [showChannelMenu, setShowChannelMenu] = useState(false); // Dropdown menü kontrolü
+  const [showChannelMenu, setShowChannelMenu] = useState(false);
 
-  // MONTAJ HESAPLAMA
   const { processedSignals, processedData } = useMemo(() => {
     if (!rawSignalsHeader.length || !rawVisibleData.length) {
         return { processedSignals: [], processedData: [] };
@@ -170,13 +180,12 @@ const EdfViewer = ({ fileId, onBack }) => {
         parserRef.current = parser;
         setRawSignalsHeader(parser.signals);
         
-        // Başlangıçta tüm kanalları görünür yap
         const initialVisibility = {};
         parser.signals.forEach((s, i) => initialVisibility[i] = true);
         setChannelVisibility(initialVisibility);
 
         setLoading(false);
-        loadDataSlice(parser, 0, 30); // İlk yükleme 30s
+        loadDataSlice(parser, 0, 30);
       } catch (err) {
         setError("Dosya açılamadı: " + err.message);
         setLoading(false);
@@ -185,7 +194,6 @@ const EdfViewer = ({ fileId, onBack }) => {
     initParser();
   }, [fileId]);
 
-  // windowSize değişince de veri çek
   useEffect(() => {
       if (parserRef.current && !loading) {
           loadDataSlice(parserRef.current, windowStart, windowSize);
@@ -211,7 +219,6 @@ const EdfViewer = ({ fileId, onBack }) => {
       loadDataSlice(parserRef.current, safeStart, windowSize);
   };
 
-  // Kanal Aç/Kapa Fonksiyonu
   const toggleChannel = (index) => {
       setChannelVisibility(prev => ({
           ...prev,
@@ -227,32 +234,43 @@ const EdfViewer = ({ fileId, onBack }) => {
     
     if (!data || data.length === 0) return null;
 
+    // Filtreleme
     if (filter50Hz) {
         data = applyNotchFilter(data, signal.rate, 50);
         data = applyBandpassFilter(data);
     }
 
-    const scaledData = data.map(v => v * amplitudeScale);
-    const labels = data.map((_, i) => (windowStart + (i / (signal.rate || 256))).toFixed(2)); 
+    // Genlik
+    let scaledData = data.map(v => v * amplitudeScale);
+
+    // --- SEYRELTME (DOWNSAMPLING) ---
+    // Performans için 2000 noktaya düşür.
+    // Chart.js artık bu 2000 noktayı standart yöntemle çizecek.
+    scaledData = downsampleData(scaledData, 2000);
+    
+    const originalLabels = data.map((_, i) => (windowStart + (i / (signal.rate || 256))).toFixed(2));
+    const scaledLabels = downsampleData(originalLabels, 2000);
 
     return {
-      labels,
+      labels: scaledLabels,
       datasets: [{
-          label: `${signal.label} (${signal.unit || 'uV'})`,
+          label: `${signal.label}`,
           data: scaledData,
           borderColor: '#2563eb', 
           borderWidth: 1.2,
           pointRadius: 0,
-          tension: 0.1, 
+          tension: 0, 
           fill: false,
+          spanGaps: true 
       }],
     };
   };
 
+  // --- DÜZELTİLMİŞ CHART OPTIONS (RISKLİ AYARLAR KALDIRILDI) ---
   const chartOptions = {
     responsive: true,
     maintainAspectRatio: false,
-    animation: false,
+    animation: false, // Animasyonu kapalı tutuyoruz, hız için yeterli
     layout: { padding: { left: 0, right: 10, top: 10, bottom: 0 } },
     plugins: { legend: { display: false }, tooltip: { enabled: false } },
     scales: {
@@ -273,7 +291,10 @@ const EdfViewer = ({ fileId, onBack }) => {
             ticks: { font: { size: 9 }, color: '#6b7280', maxTicksLimit: 5 }
         }
     },
-    elements: { point: { radius: 0 } }
+    elements: { 
+        point: { radius: 0 },
+        line: { borderJoinStyle: 'round' } 
+    }
   };
 
   if (loading) return (
@@ -289,7 +310,7 @@ const EdfViewer = ({ fileId, onBack }) => {
     <div className="flex flex-col h-full bg-[#f8f9fa] relative" onClick={() => setShowChannelMenu(false)}>
       
       {/* HEADER */}
-      <div className="flex items-center justify-between px-6 py-4 bg-white border-b border-gray-200 shadow-sm z-20 gap-4 overflow-x-auto">
+      <div className="flex flex-wrap items-center justify-between px-6 py-4 bg-white border-b border-gray-200 shadow-sm z-20 gap-4">
         <div className="flex items-center gap-4 shrink-0">
             <button onClick={onBack} className="p-2 -ml-2 rounded-full hover:bg-gray-100 transition-all">
                 <svg className="w-5 h-5 text-gray-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 19l-7-7m0 0l7-7m-7 7h18" /></svg>
@@ -307,7 +328,7 @@ const EdfViewer = ({ fileId, onBack }) => {
         {/* KONTROL PANELİ */}
         <div className="flex items-center gap-3 shrink-0">
             
-            {/* KANAL FİLTRELEME (DROPDOWN) */}
+            {/* KANAL FİLTRELEME */}
             <div className="relative" onClick={(e) => e.stopPropagation()}>
                 <button 
                     onClick={() => setShowChannelMenu(!showChannelMenu)}
@@ -319,26 +340,36 @@ const EdfViewer = ({ fileId, onBack }) => {
                     Kanallar
                 </button>
                 
-                {/* AÇILIR MENÜ */}
                 {showChannelMenu && (
-                    <div className="absolute top-10 right-0 w-56 bg-white border border-gray-200 rounded-xl shadow-xl z-50 p-2 max-h-[300px] overflow-y-auto">
-                        <div className="text-xs font-bold text-gray-400 uppercase mb-2 px-2">Görünür Kanallar</div>
-                        {processedSignals.map((signal, idx) => (
-                            <label key={idx} className="flex items-center gap-2 px-2 py-1.5 hover:bg-gray-50 rounded cursor-pointer">
-                                <input 
-                                    type="checkbox" 
-                                    checked={!!channelVisibility[idx]} 
-                                    onChange={() => toggleChannel(idx)}
-                                    className="w-4 h-4 text-blue-600 rounded border-gray-300 focus:ring-blue-500"
-                                />
-                                <span className="text-sm text-gray-700 truncate">{signal.label}</span>
-                            </label>
-                        ))}
+                    <div className="absolute top-10 right-0 w-64 bg-white border border-gray-200 rounded-xl shadow-2xl z-50 p-3 max-h-[300px] overflow-y-auto ring-1 ring-black ring-opacity-5">
+                        <div className="flex justify-between items-center mb-2 px-1">
+                             <div className="text-xs font-bold text-gray-500 uppercase">Görünür Kanallar</div>
+                             <button onClick={() => {
+                                 const allSelected = Object.values(channelVisibility).every(v => v);
+                                 const newState = {};
+                                 processedSignals.forEach((_, i) => newState[i] = !allSelected);
+                                 setChannelVisibility(newState);
+                             }} className="text-[10px] text-blue-600 hover:underline cursor-pointer">
+                                 Tümü
+                             </button>
+                        </div>
+                        <div className="space-y-1">
+                            {processedSignals.map((signal, idx) => (
+                                <label key={idx} className="flex items-center gap-3 px-2 py-1.5 hover:bg-gray-50 rounded-lg cursor-pointer transition-colors">
+                                    <input 
+                                        type="checkbox" 
+                                        checked={channelVisibility[idx] !== false} 
+                                        onChange={() => toggleChannel(idx)}
+                                        className="w-4 h-4 text-blue-600 rounded border-gray-300 focus:ring-blue-500"
+                                    />
+                                    <span className="text-sm text-gray-700 truncate font-medium">{signal.label}</span>
+                                </label>
+                            ))}
+                        </div>
                     </div>
                 )}
             </div>
 
-            {/* ZAMAN SÜRESİ SEÇİMİ (HOCA İSTEĞİ) */}
             <select 
                 value={windowSize}
                 onChange={(e) => setWindowSize(Number(e.target.value))}
@@ -346,11 +377,10 @@ const EdfViewer = ({ fileId, onBack }) => {
             >
                 <option value={10}>10 Sn</option>
                 <option value={20}>20 Sn</option>
-                <option value={30}>30 Sn (Std)</option>
+                <option value={30}>30 Sn</option>
                 <option value={60}>60 Sn</option>
             </select>
 
-            {/* MONTAJ */}
             <select 
                 value={montageMode}
                 onChange={(e) => setMontageMode(e.target.value)}
@@ -360,14 +390,12 @@ const EdfViewer = ({ fileId, onBack }) => {
                 <option value="bipolar">Bipolar</option>
             </select>
 
-            {/* GENLİK */}
             <div className="flex items-center gap-1 bg-white px-1 py-1 rounded-lg border border-gray-200 shadow-sm">
                 <button onClick={() => setAmplitudeScale(prev => Math.max(0.1, prev - 0.5))} className="w-6 h-6 flex items-center justify-center bg-gray-100 hover:bg-gray-200 rounded text-gray-700 font-bold">-</button>
                 <span className="text-xs font-mono w-6 text-center">{amplitudeScale}x</span>
                 <button onClick={() => setAmplitudeScale(prev => prev + 0.5)} className="w-6 h-6 flex items-center justify-center bg-gray-100 hover:bg-gray-200 rounded text-gray-700 font-bold">+</button>
             </div>
 
-            {/* FİLTRE */}
             <div className="flex items-center gap-2 bg-white px-2 py-1.5 rounded-lg border border-gray-200 shadow-sm hover:border-blue-300 transition-colors">
                 <input 
                     type="checkbox" 
@@ -381,7 +409,6 @@ const EdfViewer = ({ fileId, onBack }) => {
                 </label>
             </div>
 
-            {/* İLERİ GERİ */}
             <div className="flex items-center gap-2 bg-white p-1 rounded-xl border border-gray-200 shadow-sm">
                 {isFetchingData && <span className="text-xs text-blue-500 animate-pulse px-1">...</span>}
                 <div className="flex gap-1">
@@ -406,10 +433,7 @@ const EdfViewer = ({ fileId, onBack }) => {
 
       <div className="flex-1 overflow-y-auto p-6 space-y-4 scrollbar-hide">
         {processedSignals && processedSignals.map((signal, index) => {
-            // FİLTRELEME: Eğer kanal görünür değilse (checkbox kapalıysa) render etme
-            // Not: channelVisibility[index] undefined ise (yeni montajda) varsayılan true olsun
             const isVisible = channelVisibility[index] !== false; 
-            
             if (!isVisible) return null;
 
             return (
